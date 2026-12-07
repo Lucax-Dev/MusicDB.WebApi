@@ -7,58 +7,40 @@ namespace MusicDB.WebApi.Utils;
 
 public static class CatalogoSeeder
 {
-    private record FaixaSeed(string TermoBusca, string[] Generos);
+    private record LoteBuscaSeed(string TermoBusca, int Quantidade, string[] Generos);
 
     public static async Task PopularCatalogoAsync(MusicDbContext context, ILogger logger)
     {
-        // Se já houver 5 ou mais músicas cadastradas, não roda novamente
-        if (await context.Musica.CountAsync() >= 5)
+        const int metaTotalMusicas = 100;
+
+        int totalAtual = await context.Musica.CountAsync();
+        if (totalAtual >= metaTotalMusicas)
             return;
 
-        logger.LogInformation("Iniciando seed automático do catálogo via iTunes e LRCLIB...");
+        logger.LogInformation(
+            "Catálogo com {Atual} músicas. Buscando lotes no iTunes e LRCLIB até atingir {Meta}...",
+            totalAtual,
+            metaTotalMusicas
+        );
 
-        var listaFaixas = new List<FaixaSeed>
+        var lotes = new List<LoteBuscaSeed>
         {
-            // Pop
-            new("Blinding Lights The Weeknd", ["Pop", "Eletrônica"]),
-            new("As It Was Harry Styles", ["Pop"]),
-            new("Levitating Dua Lipa", ["Pop"]),
-            new("Flowers Miley Cyrus", ["Pop"]),
-
-            // Rock
-            new("Bohemian Rhapsody Queen", ["Rock"]),
-            new("Smells Like Teen Spirit Nirvana", ["Rock"]),
-            new("Do I Wanna Know Arctic Monkeys", ["Rock"]),
-            new("Tempo Perdido Legião Urbana", ["Rock", "MPB"]),
-
-            // Hip-Hop / Trap
-            new("SICKO MODE Travis Scott", ["Trap", "Hip-Hop"]),
-            new("HUMBLE Kendrick Lamar", ["Hip-Hop"]),
-            new("God's Plan Drake", ["Hip-Hop", "Trap"]),
-            new("Máquina do Tempo Matuê", ["Trap"]),
-
-            // MPB
-            new("Garota de Ipanema Tom Jobim", ["MPB", "Jazz"]),
-            new("Construção Chico Buarque", ["MPB"]),
-            new("O Mundo É Um Moinho Cartola", ["MPB"]),
-            new("Aquarela Toquinho", ["MPB"]),
-
-            // Funk
-            new("Bum Bum Tam Tam MC Fioti", ["Funk"]),
-            new("Vai Malandra Anitta", ["Funk", "Pop"]),
-            new("Baile de Favela MC João", ["Funk"]),
-
-            // Jazz
-            new("Take Five Dave Brubeck", ["Jazz"]),
-            new("Fly Me To The Moon Frank Sinatra", ["Jazz"]),
-
-            // Reggae
-            new("Three Little Birds Bob Marley", ["Reggae"]),
-            new("Is This Love Bob Marley", ["Reggae"]),
-            new("A Novidade Os Paralamas do Sucesso", ["Reggae", "Rock"])
+            new("The Weeknd", 8, ["POP", "Eletrônica"]),
+            new("Dua Lipa", 7, ["POP"]),
+            new("Daft Punk", 8, ["Eletrônica", "POP"]),
+            new("Queen", 8, ["Rock"]),
+            new("Legião Urbana", 8, ["Rock", "MPB"]),
+            new("Metallica", 8, ["Heavy metal", "Rock"]),
+            new("Kendrick Lamar", 8, ["Hip-Hop"]),
+            new("Matuê", 8, ["Trap", "Hip-Hop"]),
+            new("Chico Buarque", 8, ["MPB"]),
+            new("Anitta", 8, ["Funk", "POP"]),
+            new("Luiz Gonzaga", 8, ["Forró", "MPB"]),
+            new("Frank Sinatra", 8, ["Jazz"]),
+            new("Bob Marley", 8, ["Reggae"])
         };
 
-        // 1. Garante que todos os gêneros existam no banco sem duplicar (UQ_Genero_Nome)
+        // 1. Garante todos os gêneros sem duplicar (ignorando maiúsculas/minúsculas)
         var generosExistentes = await context.Genero.ToListAsync();
         var mapaGeneros = generosExistentes.ToDictionary(
             g => g.Nome.Trim(),
@@ -66,11 +48,7 @@ public static class CatalogoSeeder
             StringComparer.OrdinalIgnoreCase
         );
 
-        var todosNomesGeneros = listaFaixas
-            .SelectMany(f => f.Generos)
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var nomeGenero in todosNomesGeneros)
+        foreach (var nomeGenero in lotes.SelectMany(l => l.Generos).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (!mapaGeneros.ContainsKey(nomeGenero))
             {
@@ -82,72 +60,87 @@ public static class CatalogoSeeder
 
         await context.SaveChangesAsync();
 
-        // 2. Consulta iTunes + LRCLIB para cada faixa
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        // 2. Consulta iTunes em lote + LRCLIB para letras
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("GrooveBox-WebApi/1.0");
 
-        var titulosJaNoBanco = await context.Musica
+        var titulosJaNoBanco = (await context.Musica
             .Select(m => m.Titulo.ToLower())
-            .ToListAsync();
+            .ToListAsync())
+            .ToHashSet();
 
         int adicionadas = 0;
 
-        foreach (var item in listaFaixas)
+        foreach (var lote in lotes)
         {
+            if (totalAtual + adicionadas >= metaTotalMusicas)
+                break;
+
             try
             {
-                var dadosItunes = await BuscarNoItunesAsync(http, item.TermoBusca);
-                if (dadosItunes is null)
+                // Pede um pouco a mais (Quantidade + 4) para compensar eventuais faixas repetidas
+                var faixasItunes = await BuscarLoteItunesAsync(http, lote.TermoBusca, lote.Quantidade + 4);
+                int adicionadasNesteLote = 0;
+
+                foreach (var dados in faixasItunes)
                 {
-                    logger.LogWarning("Faixa não encontrada no iTunes: {Termo}", item.TermoBusca);
-                    continue;
-                }
+                    if (adicionadasNesteLote >= lote.Quantidade || totalAtual + adicionadas >= metaTotalMusicas)
+                        break;
 
-                var titulo = Truncar(dadosItunes.Titulo, 100);
-                if (titulosJaNoBanco.Contains(titulo.ToLower()))
-                    continue;
+                    var titulo = Truncar(dados.Titulo, 100);
+                    if (titulosJaNoBanco.Contains(titulo.ToLower()))
+                        continue;
 
-                var artista = Truncar(dadosItunes.Artista, 100);
-                var album = string.IsNullOrWhiteSpace(dadosItunes.Album)
-                    ? null
-                    : Truncar(dadosItunes.Album, 100);
+                    var artista = Truncar(dados.Artista, 100);
+                    var album = string.IsNullOrWhiteSpace(dados.Album)
+                        ? null
+                        : Truncar(dados.Album, 100);
 
-                var letra = await BuscarLetraAsync(http, dadosItunes.Artista, dadosItunes.Titulo);
+                    var letra = await BuscarLetraAsync(http, dados.Artista, dados.Titulo);
 
-                var musica = new Musica
-                {
-                    Titulo = titulo,
-                    Artista = artista,
-                    Album = album,
-                    DataLancamento = dadosItunes.DataLancamento,
-                    Duracao = dadosItunes.DuracaoSegundos > 0 ? dadosItunes.DuracaoSegundos : 180,
-                    ImagemCapa = dadosItunes.ImagemCapa,
-                    Letra = letra,
-                    UrlAudio = null // Deixa null para tocar prévia de 30s; admin sobe MP3 nas escolhidas
-                };
-
-                foreach (var nomeGen in item.Generos)
-                {
-                    if (mapaGeneros.TryGetValue(nomeGen, out var generoEntidade))
+                    var musica = new Musica
                     {
-                        musica.IdGenero.Add(generoEntidade);
-                    }
-                }
+                        Titulo = titulo,
+                        Artista = artista,
+                        Album = album,
+                        DataLancamento = dados.DataLancamento,
+                        Duracao = dados.DuracaoSegundos > 0 ? dados.DuracaoSegundos : 180,
+                        ImagemCapa = dados.ImagemCapa,
+                        Letra = letra,
+                        UrlAudio = null
+                    };
 
-                context.Musica.Add(musica);
-                titulosJaNoBanco.Add(titulo.ToLower());
-                adicionadas++;
+                    foreach (var nomeGen in lote.Generos)
+                    {
+                        if (mapaGeneros.TryGetValue(nomeGen, out var generoEntidade))
+                        {
+                            musica.IdGenero.Add(generoEntidade);
+                        }
+                    }
+
+                    context.Musica.Add(musica);
+                    titulosJaNoBanco.Add(titulo.ToLower());
+                    adicionadas++;
+                    adicionadasNesteLote++;
+
+                    // Pequena pausa para não sobrecarregar a LRCLIB
+                    await Task.Delay(120);
+                }
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Falha ao importar faixa: {Termo}", item.TermoBusca);
+                logger.LogWarning(ex, "Falha ao importar lote: {Termo}", lote.TermoBusca);
             }
         }
 
         if (adicionadas > 0)
         {
             await context.SaveChangesAsync();
-            logger.LogInformation("Seed finalizado: {Qtd} músicas adicionadas com sucesso.", adicionadas);
+            logger.LogInformation(
+                "Seed concluído: +{Novas} músicas adicionadas (Total no banco: {Total}).",
+                adicionadas,
+                totalAtual + adicionadas
+            );
         }
     }
 
@@ -161,61 +154,69 @@ public static class CatalogoSeeder
         public string? ImagemCapa { get; init; }
     }
 
-    private static async Task<ResultadoItunes?> BuscarNoItunesAsync(HttpClient http, string termo)
+    private static async Task<List<ResultadoItunes>> BuscarLoteItunesAsync(HttpClient http, string termo, int limite)
     {
-        var url = $"https://itunes.apple.com/search?term={Uri.EscapeDataString(termo)}&entity=song&limit=1";
+        var lista = new List<ResultadoItunes>();
+        var url = $"https://itunes.apple.com/search?term={Uri.EscapeDataString(termo)}&entity=song&limit={limite}";
         var response = await http.GetAsync(url);
-        if (!response.IsSuccessStatusCode) return null;
+        if (!response.IsSuccessStatusCode) return lista;
 
         var json = await response.Content.ReadAsStringAsync();
         using var doc = JsonDocument.Parse(json);
 
-        if (!doc.RootElement.TryGetProperty("results", out var results) || results.GetArrayLength() == 0)
-            return null;
+        if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+            return lista;
 
-        var track = results[0];
-
-        var titulo = track.TryGetProperty("trackName", out var tProp) ? tProp.GetString() : null;
-        var artista = track.TryGetProperty("artistName", out var aProp) ? aProp.GetString() : null;
-
-        if (string.IsNullOrWhiteSpace(titulo) || string.IsNullOrWhiteSpace(artista))
-            return null;
-
-        var album = track.TryGetProperty("collectionName", out var cProp) ? cProp.GetString() : null;
-
-        var duracaoMs = track.TryGetProperty("trackTimeMillis", out var dProp) && dProp.ValueKind == JsonValueKind.Number
-            ? dProp.GetInt64()
-            : 180_000;
-
-        var dataLancamento = DateOnly.FromDateTime(DateTime.UtcNow);
-        if (track.TryGetProperty("releaseDate", out var rProp) &&
-            DateTime.TryParse(rProp.GetString(), out var dt))
+        foreach (var track in results.EnumerateArray())
         {
-            dataLancamento = DateOnly.FromDateTime(dt);
+            var titulo = track.TryGetProperty("trackName", out var tProp) ? tProp.GetString() : null;
+            var artista = track.TryGetProperty("artistName", out var aProp) ? aProp.GetString() : null;
+
+            if (string.IsNullOrWhiteSpace(titulo) || string.IsNullOrWhiteSpace(artista))
+                continue;
+
+            // Ignora versões karaoke ou tributos genéricos
+            if (artista.Contains("Karaoke", StringComparison.OrdinalIgnoreCase) ||
+                titulo.Contains("Karaoke", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var album = track.TryGetProperty("collectionName", out var cProp) ? cProp.GetString() : null;
+
+            var duracaoMs = track.TryGetProperty("trackTimeMillis", out var dProp) && dProp.ValueKind == JsonValueKind.Number
+                ? dProp.GetInt64()
+                : 180_000;
+
+            var dataLancamento = DateOnly.FromDateTime(DateTime.UtcNow);
+            if (track.TryGetProperty("releaseDate", out var rProp) &&
+                DateTime.TryParse(rProp.GetString(), out var dt))
+            {
+                dataLancamento = DateOnly.FromDateTime(dt);
+            }
+
+            string? capa = null;
+            if (track.TryGetProperty("artworkUrl100", out var imgProp))
+            {
+                capa = imgProp.GetString()?.Replace("100x100bb", "600x600bb");
+            }
+
+            lista.Add(new ResultadoItunes
+            {
+                Titulo = titulo,
+                Artista = artista,
+                Album = album,
+                DataLancamento = dataLancamento,
+                DuracaoSegundos = (int)(duracaoMs / 1000),
+                ImagemCapa = capa
+            });
         }
 
-        string? capa = null;
-        if (track.TryGetProperty("artworkUrl100", out var imgProp))
-        {
-            capa = imgProp.GetString()?.Replace("100x100bb", "600x600bb");
-        }
-
-        return new ResultadoItunes
-        {
-            Titulo = titulo,
-            Artista = artista,
-            Album = album,
-            DataLancamento = dataLancamento,
-            DuracaoSegundos = (int)(duracaoMs / 1000),
-            ImagemCapa = capa
-        };
+        return lista;
     }
 
     private static async Task<string> BuscarLetraAsync(HttpClient http, string artista, string titulo)
     {
         try
         {
-            // Tentativa 1: busca exata na LRCLIB
             var urlGet = $"https://lrclib.net/api/get?artist_name={Uri.EscapeDataString(artista)}&track_name={Uri.EscapeDataString(titulo)}";
             var respGet = await http.GetAsync(urlGet);
 
@@ -230,7 +231,6 @@ public static class CatalogoSeeder
                 }
             }
 
-            // Tentativa 2: busca aproximada caso o título do iTunes tenha "(Remastered)" ou "- Single"
             var query = $"{titulo} {artista}";
             var urlSearch = $"https://lrclib.net/api/search?q={Uri.EscapeDataString(query)}";
             var respSearch = await http.GetAsync(urlSearch);
@@ -254,7 +254,7 @@ public static class CatalogoSeeder
         }
         catch
         {
-            // Ignora falha pontual de rede e usa texto padrão abaixo
+            // Mantém fallback caso a rede oscile em alguma faixa
         }
 
         return $"Letra de \"{titulo}\" — {artista}.\n(Letra completa não localizada automaticamente.)";
