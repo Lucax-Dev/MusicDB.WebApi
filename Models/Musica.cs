@@ -11,6 +11,8 @@ public partial class Musica
     [Key]
     public int IdMusica { get; set; }
 
+    public string? UrlAudio { get; set; }
+
     [StringLength(100)]
     [Unicode(false)]
     public string Titulo { get; set; } = null!;

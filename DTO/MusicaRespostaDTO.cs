@@ -11,6 +11,9 @@ public class MusicaRespostaDTO
     public string? Album { get; set; }
     public DateOnly DataLancamento { get; set; }
     public int Duracao { get; set; }
+
+    public string? UrlAudio { get; set; }
+
     public string? ImagemCapa { get; set; }
     public List<GeneroRespostaDTO> Generos { get; set; } = new();
 
@@ -25,6 +28,7 @@ public class MusicaRespostaDTO
             Album = musica.Album,
             DataLancamento = musica.DataLancamento,
             Duracao = musica.Duracao,
+            UrlAudio = musica.UrlAudio, // <-- FALTAVA ESSA LINHA!
             ImagemCapa = musica.ImagemCapa,
             Generos = musica.IdGenero?
                 .Select(GeneroRespostaDTO.Converter)

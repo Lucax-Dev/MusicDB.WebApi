@@ -57,6 +57,7 @@ public class MusicaController : ControllerBase
 
     [HttpPost]
     [Authorize(Roles = "Admin")] // RN02
+    [RequestSizeLimit(52_428_800)]
     public async Task<IActionResult> Cadastrar([FromForm] MusicaDTO dto)
     {
         // RN07 e RN08
@@ -65,6 +66,7 @@ public class MusicaController : ControllerBase
             return BadRequest(new { mensagem = erroValidacao });
 
         var urlCapa = await _cloudinaryService.UploadImagemAsync(dto.ImagemCapa, "musicdb/capas");
+        var urlAudio = await _cloudinaryService.UploadAudioAsync(dto.ArquivoAudio, "musicdb/audios");
 
         var novaMusica = new Musica
         {
@@ -74,7 +76,8 @@ public class MusicaController : ControllerBase
             Album = string.IsNullOrWhiteSpace(dto.Album) ? null : dto.Album.Trim(),
             DataLancamento = dto.DataLancamento,
             Duracao = dto.Duracao,
-            ImagemCapa = urlCapa
+            ImagemCapa = urlCapa,
+            UrlAudio = urlAudio
         };
 
         try
@@ -90,6 +93,7 @@ public class MusicaController : ControllerBase
 
     [HttpPut("{id:int}")]
     [Authorize(Roles = "Admin")] // RN02
+    [RequestSizeLimit(52_428_800)]
     public async Task<IActionResult> Atualizar(int id, [FromForm] MusicaDTO dto)
     {
         var musica = await _musicaRepository.BuscarPorIdAsync(id);
@@ -102,7 +106,19 @@ public class MusicaController : ControllerBase
 
         if (dto.ImagemCapa is not null)
         {
+            await _cloudinaryService.ExcluirArquivoAsync(musica.ImagemCapa, ehAudio: false);
             musica.ImagemCapa = await _cloudinaryService.UploadImagemAsync(dto.ImagemCapa, "musicdb/capas");
+        }
+
+        if (dto.ArquivoAudio is not null)
+        {
+            await _cloudinaryService.ExcluirArquivoAsync(musica.UrlAudio, ehAudio: true);
+            musica.UrlAudio = await _cloudinaryService.UploadAudioAsync(dto.ArquivoAudio, "musicdb/audios");
+        }
+        else if (dto.RemoverAudio && !string.IsNullOrWhiteSpace(musica.UrlAudio))
+        {
+            await _cloudinaryService.ExcluirArquivoAsync(musica.UrlAudio, ehAudio: true);
+            musica.UrlAudio = null;
         }
 
         musica.Titulo = dto.Titulo.Trim();
@@ -130,6 +146,9 @@ public class MusicaController : ControllerBase
         var musica = await _musicaRepository.BuscarPorIdAsync(id);
         if (musica is null)
             return NotFound(new { mensagem = "Música não encontrada." });
+
+        await _cloudinaryService.ExcluirArquivoAsync(musica.ImagemCapa, ehAudio: false);
+        await _cloudinaryService.ExcluirArquivoAsync(musica.UrlAudio, ehAudio: true);
 
         await _musicaRepository.ExcluirAsync(musica);
         return NoContent();

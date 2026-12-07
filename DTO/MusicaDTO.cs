@@ -25,6 +25,10 @@ public class MusicaDTO
     [Range(1, int.MaxValue, ErrorMessage = "A duração deve ser maior que zero.")]
     public int Duracao { get; set; }
 
+    public IFormFile? ArquivoAudio { get; set; }
+
+    public bool RemoverAudio { get; set; } = false;
+
     public IFormFile? ImagemCapa { get; set; }
 
     [Required(ErrorMessage = "Informe pelo menos um gênero.")]
