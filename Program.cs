@@ -91,16 +91,32 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
-// Pipeline HTTP
+// Popula gêneros e músicas iniciais automaticamente caso o catálogo esteja vazio
+using (var scope = app.Services.CreateScope())
+{
+    var services = scope.ServiceProvider;
+    var logger = services.GetRequiredService<ILogger<Program>>();
+
+    try
+    {
+        var context = services.GetRequiredService<MusicDbContext>();
+        await CatalogoSeeder.PopularCatalogoAsync(context, logger);
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "Erro ao executar o seed inicial do catálogo.");
+    }
+}
+
+// Pipeline HTTP (CORS sempre antes de Redirection, Authentication e MapControllers)
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
 
-app.UseHttpsRedirection();
-
 app.UseCors("FrontEnd");
+app.UseHttpsRedirection();
 
 app.UseAuthentication();
 app.UseAuthorization();
